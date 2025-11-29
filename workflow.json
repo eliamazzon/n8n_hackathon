@@ -1,0 +1,999 @@
+{
+  "name": "AI-Powered Social Content Creator",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "chat-trigger",
+      "name": "When chat message received",
+      "type": "n8n-nodes-base.chatTrigger",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "chat-trigger-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const message = $input.item.json.message || $input.item.json.text || $input.item.json.body?.message || '';\nconst conversationId = $input.item.json.conversationId || $input.item.json.body?.conversationId || '';\n\n// Use workflow static data to track conversation state\nconst workflowData = $getWorkflowStaticData('global');\nconst conversationKey = `conv_${conversationId}`;\n\n// Check if we have stored industry for this conversation\nconst hasStoredIndustry = workflowData[conversationKey]?.industry !== undefined;\nconst isFirstMessage = !hasStoredIndustry;\n\nif (isFirstMessage) {\n  // Store industry for this conversation\n  workflowData[conversationKey] = {\n    industry: message,\n    timestamp: Date.now()\n  };\n} else {\n  // Retrieve stored industry\n  workflowData[conversationKey].opinion = message;\n}\n\nreturn [{\n  json: {\n    message: message,\n    conversationId: conversationId,\n    isFirstMessage: isFirstMessage,\n    industry: workflowData[conversationKey]?.industry || message,\n    opinion: !isFirstMessage ? message : ''\n  }\n}];"
+      },
+      "id": "extract-conversation",
+      "name": "Extract Conversation Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-first-message",
+              "leftValue": "={{ $json.isFirstMessage }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-conversation-state",
+      "name": "Check Conversation State",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "url": "=https://newsapi.org/v2/everything",
+        "authentication": "queryAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ $json.industry }}"
+            },
+            {
+              "name": "sortBy",
+              "value": "relevancy"
+            },
+            {
+              "name": "language",
+              "value": "en"
+            },
+            {
+              "name": "pageSize",
+              "value": "5"
+            },
+            {
+              "name": "from",
+              "value": "={{ $now.minus({ days: 7 }).toISO() }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "research-news",
+      "name": "Research News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200],
+      "credentials": {
+        "httpQueryAuth": {
+          "id": "newsapi-credentials",
+          "name": "NewsAPI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const articles = $input.item.json.articles || [];\nconst industry = $('Extract Conversation Data').item.json.industry;\nconst conversationId = $('Extract Conversation Data').item.json.conversationId || '';\n\nif (articles.length === 0) {\n  return [{\n    json: {\n      error: 'No news found',\n      industry: industry\n    }\n  }];\n}\n\n// Get most relevant article\nconst topArticle = articles[0];\n\n// Extract key topics and insights\nconst topics = articles.slice(0, 3).map(a => a.title);\nconst perspectives = articles.slice(0, 3).map(a => ({\n  title: a.title,\n  description: a.description || '',\n  source: a.source?.name || ''\n}));\n\nconst newsData = {\n  industry: industry,\n  topArticle: topArticle,\n  topics: topics,\n  perspectives: perspectives,\n  allArticles: articles.slice(0, 5)\n};\n\n// Store news data for later retrieval\nconst workflowData = $getWorkflowStaticData('global');\nconst conversationKey = `conv_${conversationId}`;\nworkflowData[`${conversationKey}_news`] = newsData;\n\nreturn [{\n  json: newsData\n}];"
+      },
+      "id": "process-news",
+      "name": "Process News",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "ask-opinion",
+      "name": "Ask for Opinion",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1340, 200],
+      "webhookId": "chat-trigger-webhook"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "format-opinion-question",
+              "name": "response",
+              "value": "=I found some interesting news about {{ $json.industry }}. Here's what's trending:\n\n**{{ $json.topArticle.title }}**\n{{ $json.topArticle.description || '' }}\n\nWhat's your take on this? Share your perspective and I'll incorporate it into the content I create for you.",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "format-opinion-question",
+      "name": "Format Opinion Question",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "const opinion = $input.item.json.message || $input.item.json.text || $input.item.json.body?.message || '';\nconst industry = $input.item.json.industry;\n\n// Retrieve stored news data from workflow static data\nconst workflowData = $getWorkflowStaticData('global');\nconst conversationId = $input.item.json.conversationId || '';\nconst conversationKey = `conv_${conversationId}`;\nconst storedNews = workflowData[`${conversationKey}_news`] || {};\n\nreturn [{\n  json: {\n    industry: industry,\n    opinion: opinion,\n    topArticle: storedNews.topArticle || { title: '', description: '', source: { name: '' } },\n    perspectives: storedNews.perspectives || [],\n    allArticles: storedNews.allArticles || []\n  }\n}];"
+      },
+      "id": "extract-opinion",
+      "name": "Extract Opinion",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 2000
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an expert content writer specializing in industry analysis and thought leadership."
+            },
+            {
+              "role": "user",
+              "content": "=Write a comprehensive blog post (1000-1200 words) about the latest news in {{ $json.industry }}.\n\nNews Article:\nTitle: {{ $json.topArticle.title }}\nDescription: {{ $json.topArticle.description || '' }}\nSource: {{ $json.topArticle.source?.name || '' }}\n\nAdditional Context:\n{{ $json.perspectives.map(p => `- ${p.title}: ${p.description}`).join('\\n') }}\n\nUser's Perspective:\n{{ $json.opinion }}\n\nRequirements:\n- 1000-1200 words\n- Professional, insightful tone\n- Include original analysis and the user's unique perspective\n- Proper structure with headers (H2, H3)\n- Engaging introduction and conclusion\n- Well-researched insights that go beyond the news article\n\nWrite the complete blog post:"
+            }
+          ]
+        }
+      },
+      "id": "generate-blog-post",
+      "name": "Generate Blog Post",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.3,
+      "position": [1340, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "regolo-api",
+          "name": "Regolo API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "dall-e-3",
+        "options": {
+          "size": "1024x1024",
+          "quality": "standard"
+        },
+        "prompt": "=Create an engaging, fun image (infographic, meme, or illustration) related to: {{ $json.topArticle.title }} in the context of {{ $json.industry }}. Make it visually compelling and shareable for LinkedIn. Style: professional yet engaging, with clear visual elements that tell a story.",
+        "assignImageToOutput": true,
+        "responseFormat": "url"
+      },
+      "id": "generate-linkedin-image",
+      "name": "Generate LinkedIn Image",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.3,
+      "position": [1560, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "regolo-api",
+          "name": "Regolo API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.data[0].url || $json.url }}",
+        "method": "GET",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "download-linkedin-image",
+      "name": "Download LinkedIn Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "options": {
+          "temperature": 0.8,
+          "maxTokens": 500
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a LinkedIn engagement expert who creates posts that get maximum likes, comments, and shares."
+            },
+            {
+              "role": "user",
+              "content": "=Write a LinkedIn post (optimized for engagement) about:\n\nTopic: {{ $json.topArticle.title }}\nIndustry: {{ $json.industry }}\n\nUser's Perspective: {{ $json.opinion }}\n\nRequirements:\n- Engaging hook in first line\n- Incorporate the user's unique perspective\n- Include a call-to-action\n- Professional but conversational tone\n- 2-3 paragraphs max\n- End with a question to drive engagement\n\nWrite the LinkedIn post:"
+            }
+          ]
+        }
+      },
+      "id": "generate-linkedin-text",
+      "name": "Generate LinkedIn Text",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.3,
+      "position": [1560, 500],
+      "credentials": {
+        "openAiApi": {
+          "id": "regolo-api",
+          "name": "Regolo API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=https://api.d-id.com/talks",
+        "method": "POST",
+        "authentication": "headerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+          "bodyParameters": {
+            "parameters": []
+          },
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"source_url\": \"https://d-id-public-bucket.s3.amazonaws.com/alice.jpg\",\n  \"script\": {\n    \"type\": \"text\",\n    \"input\": \"{{ $json.topArticle.title }}. {{ $json.opinion }}\"\n  },\n  \"config\": {\n    \"result_format\": \"mp4\",\n    \"fluent\": true\n  }\n}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "generate-instagram-video",
+      "name": "Generate Instagram Video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1780, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "did-api",
+          "name": "D-ID API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 3,
+        "unit": "seconds"
+      },
+      "id": "wait-for-video",
+      "name": "Wait for Video",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [2000, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Track retry count to prevent infinite loops\nconst workflowData = $getWorkflowStaticData('global');\nconst conversationId = $('Extract Conversation Data').item.json.conversationId || 'default';\nconst retryKey = `video_retry_${conversationId}`;\n\nif (!workflowData[retryKey]) {\n  workflowData[retryKey] = 0;\n}\n\nworkflowData[retryKey] += 1;\nconst retryCount = workflowData[retryKey];\nconst maxRetries = 20; // Maximum 20 retries (60 seconds total)\n\nconst statusUrl = $input.item.json.status_url || $('Generate Instagram Video').item.json.status_url;\n\nreturn [{\n  json: {\n    status_url: statusUrl,\n    retryCount: retryCount,\n    maxRetries: maxRetries,\n    shouldContinue: retryCount < maxRetries\n  }\n}];"
+      },
+      "id": "check-retry-count",
+      "name": "Check Retry Count",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.status_url }}",
+        "method": "GET",
+        "authentication": "headerAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 120000
+        }
+      },
+      "id": "check-video-status",
+      "name": "Check Video Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2220, 300],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "did-api",
+          "name": "D-ID API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "video-ready",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "done",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "video-failed",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "error",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "video-ready-check",
+      "name": "Video Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2440, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "check-retry",
+              "leftValue": "={{ $('Check Retry Count').item.json.shouldContinue }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-max-retries",
+      "name": "Check Max Retries",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [2220, 500]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.result_url }}",
+        "method": "GET",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "download-video",
+      "name": "Download Video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2660, 200]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "options": {
+          "temperature": 0.9,
+          "maxTokens": 300
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are an Instagram expert who creates viral captions that maximize engagement and shares."
+            },
+            {
+              "role": "user",
+              "content": "=Write an Instagram caption for a video about:\n\nTopic: {{ $json.topArticle.title }}\nIndustry: {{ $json.industry }}\nUser's Perspective: {{ $json.opinion }}\n\nRequirements:\n- Viral hook in first line\n- Incorporate user's unique take\n- Include 5-10 relevant hashtags\n- Engaging, authentic voice\n- Call-to-action\n- Optimized for maximum shares\n\nWrite the Instagram caption:"
+            }
+          ]
+        }
+      },
+      "id": "generate-instagram-caption",
+      "name": "Generate Instagram Caption",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1.3,
+      "position": [1780, 500],
+      "credentials": {
+        "openAiApi": {
+          "id": "regolo-api",
+          "name": "Regolo API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "name": "=linkedin-image-{{ $now.toFormat('yyyy-MM-dd-HHmmss') }}.png",
+        "binaryData": true,
+        "options": {
+          "appProperties": [
+            {
+              "key": "public",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "id": "upload-linkedin-image",
+      "name": "Upload LinkedIn Image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3.1,
+      "position": [2000, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "name": "=instagram-video-{{ $now.toFormat('yyyy-MM-dd-HHmmss') }}.mp4",
+        "binaryData": true,
+        "options": {
+          "appProperties": [
+            {
+              "key": "public",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "id": "upload-instagram-video",
+      "name": "Upload Instagram Video",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3.1,
+      "position": [2880, 200],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "share",
+        "fileId": "={{ $json.id }}",
+        "permissions": {
+          "permissionsValues": [
+            {
+              "role": "reader",
+              "type": "anyone"
+            }
+          ]
+        },
+        "options": {
+          "sendNotificationEmails": false
+        }
+      },
+      "id": "share-linkedin-image",
+      "name": "Share LinkedIn Image",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3.1,
+      "position": [2220, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "share",
+        "fileId": "={{ $json.id }}",
+        "permissions": {
+          "permissionsValues": [
+            {
+              "role": "reader",
+              "type": "anyone"
+            }
+          ]
+        },
+        "options": {
+          "sendNotificationEmails": false
+        }
+      },
+      "id": "share-instagram-video",
+      "name": "Share Instagram Video",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3.1,
+      "position": [3100, 200],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "fileId": "={{ $json.id }}"
+      },
+      "id": "get-linkedin-link",
+      "name": "Get LinkedIn Link",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3.1,
+      "position": [2440, 300],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "fileId": "={{ $json.id }}"
+      },
+      "id": "get-instagram-link",
+      "name": "Get Instagram Link",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3.1,
+      "position": [3320, 200],
+      "credentials": {
+        "googleDriveOAuth2Api": {
+          "id": "google-drive",
+          "name": "Google Drive"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Safely extract data with fallbacks\nlet blogPost = '';\ntry {\n  const blogData = $('Generate Blog Post').item.json;\n  blogPost = blogData.choices?.[0]?.message?.content || blogData.text || 'Blog post generation in progress...';\n} catch (e) {\n  blogPost = 'Blog post generation in progress...';\n}\n\nlet linkedinText = '';\ntry {\n  const linkedinData = $('Generate LinkedIn Text').item.json;\n  linkedinText = linkedinData.choices?.[0]?.message?.content || linkedinData.text || 'LinkedIn post generation in progress...';\n} catch (e) {\n  linkedinText = 'LinkedIn post generation in progress...';\n}\n\nlet instagramCaption = '';\ntry {\n  const instagramData = $('Generate Instagram Caption').item.json;\n  instagramCaption = instagramData.choices?.[0]?.message?.content || instagramData.text || 'Instagram caption generation in progress...';\n} catch (e) {\n  instagramCaption = 'Instagram caption generation in progress...';\n}\n\nlet linkedinImageLink = '';\ntry {\n  const linkedinLinkData = $('Get LinkedIn Link').item.json;\n  linkedinImageLink = linkedinLinkData.webViewLink || linkedinLinkData.webContentLink || linkedinLinkData.link || 'Link generation in progress...';\n} catch (e) {\n  linkedinImageLink = 'Link generation in progress...';\n}\n\nlet instagramVideoLink = '';\ntry {\n  const instagramLinkData = $('Get Instagram Link').item.json;\n  instagramVideoLink = instagramLinkData.webViewLink || instagramLinkData.webContentLink || instagramLinkData.link || 'Video processing timed out. Please try again.';\n} catch (e) {\n  instagramVideoLink = 'Video processing timed out. Please try again.';\n}\n\nconst response = `🎉 Your content is ready! Here's everything:\n\n📝 **SUBSTACK BLOG POST** (1000-1200 words):\n${blogPost}\n\n💼 **LINKEDIN POST**:\n${linkedinText}\n\n🖼️ **LinkedIn Image**:\n${linkedinImageLink}\n\n📱 **INSTAGRAM POST**:\n${instagramCaption}\n\n🎥 **Instagram Video**:\n${instagramVideoLink}\n\nAll files are stored and accessible via the links above. You can now publish them to your platforms!`;\n\nreturn [{\n  json: {\n    response: response,\n    blogPost: blogPost,\n    linkedinText: linkedinText,\n    linkedinImageLink: linkedinImageLink,\n    instagramCaption: instagramCaption,\n    instagramVideoLink: instagramVideoLink\n  }\n}];"
+      },
+      "id": "format-final-response",
+      "name": "Format Final Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [3540, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "send-chat-response",
+      "name": "Send Chat Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [3760, 400],
+      "webhookId": "chat-trigger-webhook"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "set-response",
+              "name": "response",
+              "value": "={{ $json.response }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-response-value",
+      "name": "Set Response Value",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [3540, 600]
+    }
+  ],
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "Extract Conversation Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Conversation Data": {
+      "main": [
+        [
+          {
+            "node": "Check Conversation State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Conversation State": {
+      "main": [
+        [
+          {
+            "node": "Research News",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extract Opinion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Research News": {
+      "main": [
+        [
+          {
+            "node": "Process News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process News": {
+      "main": [
+        [
+          {
+            "node": "Format Opinion Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Opinion Question": {
+      "main": [
+        [
+          {
+            "node": "Ask for Opinion",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Opinion": {
+      "main": [
+        [
+          {
+            "node": "Generate Blog Post",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate LinkedIn Image",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate LinkedIn Text",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate Instagram Video",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate Instagram Caption",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Blog Post": {
+      "main": [
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate LinkedIn Image": {
+      "main": [
+        [
+          {
+            "node": "Download LinkedIn Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download LinkedIn Image": {
+      "main": [
+        [
+          {
+            "node": "Upload LinkedIn Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate LinkedIn Text": {
+      "main": [
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Instagram Video": {
+      "main": [
+        [
+          {
+            "node": "Check Retry Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Retry Count": {
+      "main": [
+        [
+          {
+            "node": "Check Max Retries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Max Retries": {
+      "main": [
+        [
+          {
+            "node": "Wait for Video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Video": {
+      "main": [
+        [
+          {
+            "node": "Check Video Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Video Status": {
+      "main": [
+        [
+          {
+            "node": "Video Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Video Ready?": {
+      "main": [
+        [
+          {
+            "node": "Download Video",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Retry Count",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Video": {
+      "main": [
+        [
+          {
+            "node": "Upload Instagram Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Instagram Caption": {
+      "main": [
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload LinkedIn Image": {
+      "main": [
+        [
+          {
+            "node": "Share LinkedIn Image",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Instagram Video": {
+      "main": [
+        [
+          {
+            "node": "Share Instagram Video",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share LinkedIn Image": {
+      "main": [
+        [
+          {
+            "node": "Get LinkedIn Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Share Instagram Video": {
+      "main": [
+        [
+          {
+            "node": "Get Instagram Link",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get LinkedIn Link": {
+      "main": [
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Instagram Link": {
+      "main": [
+        [
+          {
+            "node": "Format Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Final Response": {
+      "main": [
+        [
+          {
+            "node": "Set Response Value",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Response Value": {
+      "main": [
+        [
+          {
+            "node": "Send Chat Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2024-01-01T00:00:00.000Z",
+  "versionId": "1"
+}
+
